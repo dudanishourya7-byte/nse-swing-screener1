@@ -42,19 +42,13 @@ def load_universe(csv_path="nse_universe.csv"):
       lambda c: normalize_map.get(c.upper(), c)
   )
 
-  # Split Smallcap Pool into first 150 and next 100 while preserving order
+  # Split Smallcap Pool into first 150 and next 100
   smallcap_mask = df_u["bucket"] == "Smallcap Pool"
   smallcap_indices = df_u.index[smallcap_mask].tolist()
 
-  first_150_idx = set(smallcap_indices[:150])
-  next_100_idx = set(smallcap_indices[150:250])
-  overflow_idx = set(smallcap_indices[250:])
-
-  for idx in first_150_idx:
+  for idx in smallcap_indices[:150]:
     df_u.at[idx, "bucket"] = "Smallcap 150 (1-150)"
-  for idx in next_100_idx:
-    df_u.at[idx, "bucket"] = "Smallcap 100 (151-250)"
-  for idx in overflow_idx:
+  for idx in smallcap_indices[150:]:
     df_u.at[idx, "bucket"] = "Smallcap 100 (151-250)"
 
   df_u["roe_fallback"] = pd.to_numeric(
@@ -65,7 +59,7 @@ def load_universe(csv_path="nse_universe.csv"):
 
 universe_df = load_universe()
 
-# 1. Sidebar: Scan ONE Bucket at a Time
+# 1. Sidebar: Bucket Selector (Scan One Bucket at a Time)
 st.sidebar.header("1. Choose One Bucket to Scan")
 available_buckets = [
     b for b in BUCKET_ORDER if b in universe_df["bucket"].unique()
@@ -76,27 +70,68 @@ extra_buckets = [
 all_buckets = available_buckets + extra_buckets
 
 selected_bucket = st.sidebar.radio(
-    "Scan Bucket (One at a time for speed)",
+    "Scan Bucket",
     options=all_buckets,
     index=0,
 )
-
 bucket_df = universe_df[universe_df["bucket"] == selected_bucket].copy()
 st.sidebar.caption(f"Stocks in {selected_bucket}: {len(bucket_df)}")
 
-# 2. Sidebar: Price Action, Volume & Fundamental Filters
-st.sidebar.header("2. Filter Rules")
-min_rvol = st.sidebar.slider(
-    "Min Relative Volume (vs 20D Avg)", 0.5, 3.0, 1.2, 0.1
-)
+# 2. Sidebar: Core Filters
+st.sidebar.header("2. Core Trend, Volume & ROE")
+min_rvol = st.sidebar.slider("Min Relative Volume (RVOL)", 0.5, 3.0, 1.2, 0.1)
 require_uptrend = st.sidebar.checkbox("Close > 20 EMA & 50 EMA", value=True)
 min_roe = st.sidebar.slider("Min ROE (%)", 0, 35, 12, 1)
 
-# 3. Sidebar: Historical Retest Settings
-st.sidebar.header("3. Historical Retest")
+# 3. Sidebar: Combined Price Action & Liquidity Filters (with Toggles)
+st.sidebar.header("3. Advanced Combined Filters")
+
+use_rs = st.sidebar.checkbox("Outperforming NIFTY 50 (20D RS > 0)", value=True)
+
+use_52w = st.sidebar.checkbox("Filter by % Below 52W High", value=False)
+max_below_52w = st.sidebar.slider(
+    "Max % Below 52W High", 2, 35, 12, 1, disabled=not use_52w
+)
+
+use_ema_dist = st.sidebar.checkbox("Prevent Overextension vs 20 EMA", value=False)
+max_dist_ema20 = st.sidebar.slider(
+    "Max % Above 20 EMA", 2, 20, 8, 1, disabled=not use_ema_dist
+)
+
+use_close_pos = st.sidebar.checkbox("Strong Daily Close (Top of Candle)", value=False)
+min_close_pos = st.sidebar.slider(
+    "Min Close Position (0 to 1)", 0.50, 0.95, 0.70, 0.05, disabled=not use_close_pos
+)
+
+use_turnover = st.sidebar.checkbox("Filter by Min Daily Turnover", value=False)
+min_turnover_cr = st.sidebar.slider(
+    "Min Daily Turnover (₹ Cr)", 1, 100, 10, 1, disabled=not use_turnover
+)
+
+use_atr = st.sidebar.checkbox("Cap Daily Volatility (ATR %)", value=False)
+max_atr_pct = st.sidebar.slider(
+    "Max 14D ATR (%)", 1.0, 10.0, 5.0, 0.5, disabled=not use_atr
+)
+
+# 4. Sidebar: Historical Retest Settings
+st.sidebar.header("4. Historical Retest")
 hold_days = st.sidebar.slider("Forward Hold (Trading Days)", 3, 20, 10)
 
 scan_clicked = st.sidebar.button(f"Scan {selected_bucket} Only")
+
+
+@st.cache_data(ttl=900)
+def fetch_nifty_20d_return() -> float:
+  try:
+    nifty = yf.download("^NSEI", period="3mo", interval="1d", progress=False)
+    if isinstance(nifty.columns, pd.MultiIndex):
+      nifty.columns = nifty.columns.get_level_values(0)
+    nifty = nifty.dropna(subset=["Close"])
+    if len(nifty) > 21:
+      return float(((nifty["Close"].iloc[-1] / nifty["Close"].iloc[-21]) - 1) * 100)
+  except Exception:
+    pass
+  return 0.0
 
 
 @st.cache_data(ttl=900)
@@ -105,117 +140,10 @@ def scan_single_bucket(
 ):
   tickers = list(symbols)
   if not tickers:
-    return pd.DataFrame()
+    return pd.DataFrame(), 0.0
+
+  nifty_20d_ret = fetch_nifty_20d_return()
 
   hist_data = yf.download(
-      tickers,
-      period="1y",
-      interval="1d",
-      group_by="ticker",
-      threads=False,
-      progress=False,
-  )
 
-  results = []
-  for sym, roe_fb in zip(tickers, roe_fallbacks):
-    try:
-      if len(tickers) > 1:
-        df = (
-            hist_data[sym].dropna().copy()
-            if sym in hist_data
-            else pd.DataFrame()
-        )
-      else:
-        df = hist_data.dropna().copy()
-
-      if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-      if len(df) < 60:
-        continue
-
-      df["EMA20"] = df["Close"].ewm(span=20).mean()
-      df["EMA50"] = df["Close"].ewm(span=50).mean()
-      df["Vol20"] = df["Volume"].rolling(20).mean()
-      df["RVOL"] = df["Volume"] / df["Vol20"]
-
-      latest = df.iloc[-1]
-      uptrend = bool(
-          (latest["Close"] > latest["EMA20"])
-          and (latest["Close"] > latest["EMA50"])
-      )
-
-      # Retest past instances where RVOL > 1.5 in an EMA20/EMA50 uptrend
-      df["Signal"] = (
-          (df["RVOL"] > 1.5)
-          & (df["Close"] > df["EMA20"])
-          & (df["Close"] > df["EMA50"])
-      )
-      df["Fwd_Ret"] = (df["Close"].shift(-hold_n) - df["Close"]) / df["Close"] * 100
-      past_signals = df[df["Signal"] & df["Fwd_Ret"].notna()]
-
-      win_rate = (
-          (past_signals["Fwd_Ret"] > 0).mean() * 100
-          if len(past_signals) > 0
-          else 0.0
-      )
-      avg_ret = past_signals["Fwd_Ret"].mean() if len(past_signals) > 0 else 0.0
-
-      roe = float(roe_fb)
-      try:
-        info = yf.Ticker(sym).info or {}
-        if info.get("returnOnEquity") is not None:
-          roe = float(info["returnOnEquity"]) * 100
-      except Exception:
-        pass
-
-      results.append({
-          "Symbol": sym.replace(".NS", ""),
-          "Bucket": bucket_name,
-          "Price (₹)": round(float(latest["Close"]), 2),
-          "RVOL": round(float(latest["RVOL"]), 2),
-          "Uptrend": uptrend,
-          "ROE (%)": round(roe, 1),
-          "1Y Signals": int(len(past_signals)),
-          f"Win% ({hold_n}D)": round(float(win_rate), 1),
-          f"Avg Move% ({hold_n}D)": round(float(avg_ret), 2),
-      })
-    except Exception:
-      continue
-
-  return pd.DataFrame(results)
-
-
-if scan_clicked:
-  with st.spinner(f"Scanning {selected_bucket} ({len(bucket_df)} stocks)..."):
-    df_bucket = scan_single_bucket(
-        selected_bucket,
-        tuple(bucket_df["symbol"].tolist()),
-        tuple(bucket_df["roe_fallback"].tolist()),
-        hold_days,
-    )
-
-  if df_bucket.empty:
-    st.warning(
-        f"No data returned for {selected_bucket}. Try again in a moment."
-    )
-  else:
-    filtered = df_bucket[
-        (df_bucket["RVOL"] >= min_rvol) & (df_bucket["ROE (%)"] >= min_roe)
-    ]
-    if require_uptrend:
-      filtered = filtered[filtered["Uptrend"] == True]
-
-    st.subheader(
-        f"{selected_bucket}: {len(filtered)} Matches (out of {len(df_bucket)}"
-        " scanned)"
-    )
-    st.dataframe(
-        filtered.sort_values(by="RVOL", ascending=False),
-        use_container_width=True,
-    )
-else:
-  st.info(
-      f"Selected bucket: **{selected_bucket}**. Open the sidebar, adjust"
-      f" filters if needed, and tap **Scan {selected_bucket} Only**."
-  )
-  
+    
