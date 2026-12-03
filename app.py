@@ -53,8 +53,21 @@ selected_bucket = st.sidebar.radio(
     index=0,
 )
 
+scan_bucket = selected_bucket
 bucket_df = universe_df[universe_df["bucket"] == selected_bucket].copy()
-st.sidebar.caption(f"Stocks in {selected_bucket}: {len(bucket_df)}")
+
+if selected_bucket == "Smallcap 250":
+  smallcap_group = st.sidebar.radio(
+      "Smallcap 250 sub-option",
+      options=["Smallcap 150", "Remaining 100"],
+  )
+  if smallcap_group == "Smallcap 150":
+    bucket_df = bucket_df.iloc[:150].copy()
+  else:
+    bucket_df = bucket_df.iloc[150:].copy()
+  scan_bucket = smallcap_group
+
+st.sidebar.caption(f"Stocks in {scan_bucket}: {len(bucket_df)}")
 
 # 2. Sidebar: Price Action, Volume & Fundamental Filters
 st.sidebar.header("2. Filter Rules")
@@ -66,7 +79,7 @@ min_roe = st.sidebar.slider("Min ROE (%)", 0, 35, 12, 1)
 st.sidebar.header("3. Historical Retest")
 hold_days = st.sidebar.slider("Forward Hold (Trading Days)", 3, 20, 10)
 
-scan_clicked = st.sidebar.button(f"Scan {selected_bucket} Only")
+scan_clicked = st.sidebar.button(f"Scan {scan_bucket} Only")
 
 
 @st.cache_data(ttl=900)
@@ -103,15 +116,32 @@ def scan_single_bucket(bucket_name: str, symbols: tuple, roe_fallbacks: tuple, h
       df["RVOL"] = df["Volume"] / df["Vol20"]
 
       latest = df.iloc[-1]
-      uptrend = bool((latest["Close"] > latest["EMA20"]) and (latest["Close"] > latest["EMA50"]))
+      uptrend = bool(
+          (latest["Close"] > latest["EMA20"])
+          and (latest["Close"] > latest["EMA50"])
+      )
 
       # Retest past instances where RVOL > 1.5 in an EMA20/EMA50 uptrend
-      df["Signal"] = (df["RVOL"] > 1.5) & (df["Close"] > df["EMA20"]) & (df["Close"] > df["EMA50"])
-      df["Fwd_Ret"] = (df["Close"].shift(-hold_n) - df["Close"]) / df["Close"] * 100
+      df["Signal"] = (
+          (df["RVOL"] > 1.5)
+          & (df["Close"] > df["EMA20"])
+          & (df["Close"] > df["EMA50"])
+      )
+      df["Fwd_Ret"] = (
+          (df["Close"].shift(-hold_n) - df["Close"]) / df["Close"] * 100
+      )
       past_signals = df[df["Signal"] & df["Fwd_Ret"].notna()]
 
-      win_rate = (past_signals["Fwd_Ret"] > 0).mean() * 100 if len(past_signals) > 0 else 0.0
-      avg_ret = past_signals["Fwd_Ret"].mean() if len(past_signals) > 0 else 0.0
+      win_rate = (
+          (past_signals["Fwd_Ret"] > 0).mean() * 100
+          if len(past_signals) > 0
+          else 0.0
+      )
+      avg_ret = (
+          past_signals["Fwd_Ret"].mean()
+          if len(past_signals) > 0
+          else 0.0
+      )
 
       roe = float(roe_fb)
       try:
@@ -139,16 +169,16 @@ def scan_single_bucket(bucket_name: str, symbols: tuple, roe_fallbacks: tuple, h
 
 
 if scan_clicked:
-  with st.spinner(f"Scanning {selected_bucket} ({len(bucket_df)} stocks)..."):
+  with st.spinner(f"Scanning {scan_bucket} ({len(bucket_df)} stocks)..."):
     df_bucket = scan_single_bucket(
-        selected_bucket,
+        scan_bucket,
         tuple(bucket_df["symbol"].tolist()),
         tuple(bucket_df["roe_fallback"].tolist()),
         hold_days,
     )
 
   if df_bucket.empty:
-    st.warning(f"No data returned for {selected_bucket}. Try again in a moment.")
+    st.warning(f"No data returned for {scan_bucket}. Try again in a moment.")
   else:
     filtered = df_bucket[
         (df_bucket["RVOL"] >= min_rvol) & (df_bucket["ROE (%)"] >= min_roe)
@@ -156,14 +186,17 @@ if scan_clicked:
     if require_uptrend:
       filtered = filtered[filtered["Uptrend"] == True]
 
-    st.subheader(f"{selected_bucket}: {len(filtered)} Matches (out of {len(df_bucket)} scanned)")
+    st.subheader(
+        f"{scan_bucket}: {len(filtered)} Matches "
+        f"(out of {len(df_bucket)} scanned)"
+    )
     st.dataframe(
         filtered.sort_values(by="RVOL", ascending=False),
         use_container_width=True,
     )
 else:
   st.info(
-      f"Selected bucket: **{selected_bucket}**. Open the sidebar, adjust filters if needed, "
-      f"and tap **Scan {selected_bucket} Only**."
-    )
-  
+      f"Selected bucket: **{scan_bucket}**. Open the sidebar, adjust filters if needed, "
+      f"and tap **Scan {scan_bucket} Only**."
+  )
+```
