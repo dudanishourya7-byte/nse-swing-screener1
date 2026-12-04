@@ -82,8 +82,20 @@ min_rvol = st.sidebar.slider("Min Relative Volume (RVOL)", 0.5, 3.0, 1.2, 0.1)
 require_uptrend = st.sidebar.checkbox("Close > 20 EMA & 50 EMA", value=True)
 min_roe = st.sidebar.slider("Min ROE (%)", 0, 35, 12, 1)
 
-# 3. Sidebar: Advanced Combined Filters
-st.sidebar.header("3. Advanced Combined Filters")
+# 3. Sidebar: Advanced Combined & 52W Low Reversal Filters
+st.sidebar.header("3. Advanced & Reversal Filters")
+
+use_52w_low_rev = st.sidebar.checkbox(
+    "52W Low Bottom Reversal (Tested 52W Low + Above 20EMA)", value=False
+)
+max_above_52w_low = st.sidebar.slider(
+    "Max % Bounce Above 52W Low",
+    3,
+    25,
+    12,
+    1,
+    disabled=not use_52w_low_rev,
+)
 
 use_rs = st.sidebar.checkbox("Outperforming NIFTY 50 (20D RS > 0)", value=True)
 
@@ -92,7 +104,9 @@ max_below_52w = st.sidebar.slider(
     "Max % Below 52W High", 2, 35, 12, 1, disabled=not use_52w
 )
 
-use_ema_dist = st.sidebar.checkbox("Prevent Overextension vs 20 EMA", value=False)
+use_ema_dist = st.sidebar.checkbox(
+    "Prevent Overextension vs 20 EMA", value=False
+)
 max_dist_ema20 = st.sidebar.slider(
     "Max % Above 20 EMA", 2, 20, 8, 1, disabled=not use_ema_dist
 )
@@ -101,7 +115,12 @@ use_close_pos = st.sidebar.checkbox(
     "Strong Daily Close (Top of Candle)", value=False
 )
 min_close_pos = st.sidebar.slider(
-    "Min Close Position (0 to 1)", 0.50, 0.95, 0.70, 0.05, disabled=not use_close_pos
+    "Min Close Position (0 to 1)",
+    0.50,
+    0.95,
+    0.70,
+    0.05,
+    disabled=not use_close_pos,
 )
 
 use_turnover = st.sidebar.checkbox("Filter by Min Daily Turnover", value=False)
@@ -173,11 +192,13 @@ def scan_single_bucket(
       if len(df) < 60:
         continue
 
+      # Core Moving Averages & Volume
       df["EMA20"] = df["Close"].ewm(span=20).mean()
       df["EMA50"] = df["Close"].ewm(span=50).mean()
       df["Vol20"] = df["Volume"].rolling(20).mean()
       df["RVOL"] = df["Volume"] / df["Vol20"]
 
+      # ATR (14-Day)
       prev_close = df["Close"].shift(1)
       tr = pd.concat(
           [
@@ -199,12 +220,26 @@ def scan_single_bucket(
           float((latest["ATR14"] / close_px) * 100) if close_px > 0 else 0.0
       )
 
+      # 52W High & 52W Low Reversal Metrics
       high_52w = float(df["High"].tail(252).max())
       pct_below_52w = (
           float(((high_52w - close_px) / high_52w) * 100)
           if high_52w > 0
           else 0.0
       )
+
+      low_52w = float(df["Low"].tail(252).min())
+      recent_30d_low = float(df["Low"].tail(30).min())
+      pct_above_52w_low = (
+          float(((close_px - low_52w) / low_52w) * 100)
+          if low_52w > 0
+          else 999.0
+      )
+      touched_52w_low_recently = bool(recent_30d_low <= low_52w * 1.03)
+      ema20_5d_ago = float(df["EMA20"].iloc[-5]) if len(df) >= 5 else ema20_val
+      early_uptrend = bool((close_px > ema20_val) and (ema20_val > ema20_5d_ago))
+      is_52w_low_reversal = bool(touched_52w_low_recently and early_uptrend)
+
       dist_ema20_pct = (
           float(((close_px - ema20_val) / ema20_val) * 100)
           if ema20_val > 0
@@ -256,6 +291,8 @@ def scan_single_bucket(
       results.append({
           "Symbol": sym.replace(".NS", ""),
           "Price (₹)": round(close_px, 2),
+          "52W Low Reversal": is_52w_low_reversal,
+          "Above 52W Low (%)": round(pct_above_52w_low, 1),
           "RVOL": round(float(latest["RVOL"]), 2),
           "RS vs NIFTY (%)": rs_vs_nifty,
           "Below 52W High (%)": round(pct_below_52w, 1),
@@ -299,6 +336,11 @@ if scan_clicked:
     ]
     if require_uptrend:
       filtered = filtered[filtered["Uptrend"] == True]
+    if use_52w_low_rev:
+      filtered = filtered[
+          (filtered["52W Low Reversal"] == True)
+          & (filtered["Above 52W Low (%)"] <= max_above_52w_low)
+      ]
     if use_rs:
       filtered = filtered[filtered["RS vs NIFTY (%)"] > 0]
     if use_52w:
