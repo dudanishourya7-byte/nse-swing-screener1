@@ -608,4 +608,4 @@ min_rvol = st.sidebar.slider(
     "Volume vs. Normal (x)", 0.5, 3.0, float(f["min_rvol"]), 0.05
 )
 st.sidebar.markdown(
-    '<div class="f-hint">Latest volume ÷ 20-day average; >1.0x signals higher activi
+    ''<div class="f-hint">Latest volume ÷ 20-day average; >1.0x signals higher activity</div>'
